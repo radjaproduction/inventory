@@ -32,6 +32,40 @@ test('validasi stok menolak warna kosong dan placeholder', async ({ page }) => {
   expect(results).toEqual([false, false, false, true]);
 });
 
+test('backup Pesanan dapat memetakan URL gambar dan membaca data gambar', async ({ page }) => {
+  await page.goto('/inventory/', { waitUntil: 'domcontentloaded' });
+  await expect.poll(() => page.evaluate(() => typeof window._rewriteCatalogImageUrls)).toBe('function');
+
+  const result = await page.evaluate(() => {
+    const sourceUrl = 'https://old.supabase.co/storage/v1/object/public/gambar-pesanan/folder%20one/image.jpg?token=old';
+    const rows = [{ model_id: 7, gambar_url: sourceUrl, gambar_warna: { HITAM: sourceUrl } }];
+    const urls = new Map([
+      ['folder one/image.jpg', 'https://new.supabase.co/storage/v1/object/public/gambar-pesanan/folder%20one/image.jpg'],
+    ]);
+    const rewritten = window._rewriteCatalogImageUrls(rows, urls, true);
+    const blob = window._dataUrlToBlob('data:image/png;base64,aGVsbG8=', 'image/png');
+    return {
+      path: window._storagePathFromPublicUrl(sourceUrl),
+      mainImage: rewritten[0].gambar_url,
+      variantImage: rewritten[0].gambar_warna.HITAM,
+      blobType: blob.type,
+      blobSize: blob.size,
+      safePath: window._isSafePesananImagePath('folder/image.jpg'),
+      unsafePath: window._isSafePesananImagePath('../outside.jpg'),
+    };
+  });
+
+  expect(result).toEqual({
+    path: 'folder one/image.jpg',
+    mainImage: 'https://new.supabase.co/storage/v1/object/public/gambar-pesanan/folder%20one/image.jpg',
+    variantImage: 'https://new.supabase.co/storage/v1/object/public/gambar-pesanan/folder%20one/image.jpg',
+    blobType: 'image/png',
+    blobSize: 5,
+    safePath: true,
+    unsafePath: false,
+  });
+});
+
 test('koneksi database uji dan navigasi utama berjalan', async ({ page }) => {
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));

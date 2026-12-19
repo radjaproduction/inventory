@@ -150,6 +150,7 @@ ui/
 - [x] Guard deduplikasi ID untuk patch realtime transaksi dan refresh cache aggregate setelah mutasi.
 - [x] Fallback update/delete item transaksi memakai repository.
 - [x] Backup/restore pengaturan memakai repository.
+- [x] Backup/restore mencakup pesanan, metadata gambar katalog, dan file bucket `gambar-pesanan`.
 - [x] Pemanggilan langsung ke tabel inventory utama sudah dipusatkan.
 - [x] Integrasi Pesanan dan FCM dipisahkan ke external repository.
 - [x] Modul repository/domain di-inline ke `index.html` agar kegagalan path file lokal tidak
