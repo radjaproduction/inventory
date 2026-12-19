@@ -13636,6 +13636,11 @@ function updateSSK(tab, rowId) {
             !path.split('/').some(segment => !segment || segment === '.' || segment === '..');
     }
 
+    function _isMissingStorageObjectError(error) {
+        return String(error?.statusCode || error?.status || '') === '404' ||
+            /object not found/i.test(String(error?.message || ''));
+    }
+
     function _collectPesananImagePaths(rows) {
         const paths = new Set();
         const collect = value => {
@@ -13657,6 +13662,7 @@ function updateSSK(tab, rowId) {
         const bucket = sbClient.storage.from(PESANAN_IMAGE_BUCKET);
         const paths = _collectPesananImagePaths(rows);
         const objects = [];
+        const missingPaths = [];
         let completed = 0;
 
         for (let i = 0; i < paths.length; i += 4) {
@@ -13668,27 +13674,25 @@ function updateSSK(tab, rowId) {
                     30000,
                     `Unduh gambar ${path}`
                 );
-                if (error) throw new Error(`Gagal mengunduh gambar ${path}: ${error.message}`);
+                if (error) {
+                    if (_isMissingStorageObjectError(error)) {
+                        missingPaths.push(path);
+                        return null;
+                    }
+                    throw new Error(`Gagal mengunduh gambar ${path}: ${error.message}`);
+                }
                 return {
                     path,
                     contentType: blob.type || 'application/octet-stream',
                     dataUrl: await _blobToDataUrl(blob)
                 };
             }));
-            objects.push(...downloaded);
+            objects.push(...downloaded.filter(Boolean));
             completed += chunk.length;
             if (onProgress) onProgress(completed, paths.length);
         }
 
-        return objects;
-    }
-
-    function _validateCatalogImageAssets(rows, objects) {
-        const availablePaths = new Set((objects || []).map(object => object.path));
-        const missingPaths = _collectPesananImagePaths(rows).filter(path => !availablePaths.has(path));
-        if (missingPaths.length) {
-            throw new Error(`Backup gambar tidak lengkap. File tidak ditemukan di bucket: ${missingPaths.slice(0, 3).join(', ')}`);
-        }
+        return { objects, missingPaths };
     }
 
     function _storagePathFromPublicUrl(value) {
@@ -13702,13 +13706,10 @@ function updateSSK(tab, rowId) {
         }
     }
 
-    function _rewriteCatalogImageUrls(rows, publicUrls, requireImages) {
+    function _rewriteCatalogImageUrls(rows, publicUrls) {
         const rewrite = value => {
             if (typeof value === 'string') {
                 const path = _storagePathFromPublicUrl(value);
-                if (requireImages && path && !publicUrls.has(path)) {
-                    throw new Error(`Gambar katalog ${path} tidak tersedia di file backup.`);
-                }
                 return path && publicUrls.has(path) ? publicUrls.get(path) : value;
             }
             if (Array.isArray(value)) return value.map(rewrite);
@@ -13772,10 +13773,11 @@ function updateSSK(tab, rowId) {
                 withTimeout(dataRepository.rows('pesanan_produk_meta', '*', { orderBy: 'model_id' }), 60000, 'Ambil katalog Pesanan')
             ]);
             btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> MENGAMBIL GAMBAR (0)...';
-            const gambarPesanan = await _backupPesananImages(katalogMetaData, (completed, total) => {
+            const hasilGambar = await _backupPesananImages(katalogMetaData, (completed, total) => {
                 btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> MENGAMBIL GAMBAR (${completed}/${total})...`;
             });
-            _validateCatalogImageAssets(katalogMetaData, gambarPesanan);
+            const gambarPesanan = hasilGambar.objects;
+            const gambarHilang = hasilGambar.missingPaths;
 
             const backupData = {
                 _meta: {
@@ -13800,7 +13802,8 @@ function updateSSK(tab, rowId) {
                 pesanan_produk_meta: katalogMetaData || [],
                 _pesanan_storage: {
                     bucket: PESANAN_IMAGE_BUCKET,
-                    objects: gambarPesanan
+                    objects: gambarPesanan,
+                    missingPaths: gambarHilang
                 },
             };
 
@@ -13829,10 +13832,14 @@ function updateSSK(tab, rowId) {
             setTimeout(() => URL.revokeObjectURL(url), 5000);
 
             infoBox.classList.remove('hidden');
-            infoText.innerHTML =
-                `✅ Backup berhasil! ${totalRec} record • ${gambarPesanan.length} gambar • ` +
-                `${(jsonStr.length / 1024).toFixed(1)} KB • ${tgl} ${jam.slice(0,2)}:${jam.slice(2)}`;
-            showToast('✅ Backup berhasil didownload!');
+            infoText.innerHTML = `✅ Backup berhasil! ${totalRec} record • ${gambarPesanan.length} gambar`;
+            if (gambarHilang.length) {
+                infoText.innerHTML += ` • ⚠️ ${gambarHilang.length} gambar tidak ditemukan di Storage`;
+            }
+            infoText.innerHTML += ` • ${(jsonStr.length / 1024).toFixed(1)} KB • ${tgl} ${jam.slice(0,2)}:${jam.slice(2)}`;
+            showToast(gambarHilang.length
+                ? `⚠️ Backup berhasil, tetapi ${gambarHilang.length} gambar tidak ditemukan di Storage.`
+                : '✅ Backup berhasil didownload!');
         } catch(e) {
             showToast('❌ Gagal backup: ' + e.message);
         } finally {
@@ -13875,6 +13882,7 @@ function updateSSK(tab, rowId) {
                     { label: '🧾 Pesanan',          val: (data.produksi_orders||[]).length + ' pesanan' },
                     { label: '🛍️ Metadata Katalog', val: (data.pesanan_produk_meta||[]).length + ' produk' },
                     { label: '🖼️ Gambar Katalog',   val: (data._pesanan_storage?.objects||[]).length + ' gambar' },
+                    { label: '⚠️ Gambar hilang',     val: (data._pesanan_storage?.missingPaths||[]).length + ' gambar' },
                 ];
                 preview.innerHTML = rows.map(r =>
                     `<div class="flex justify-between items-center py-1 border-b-2 border-borderDark/30">
@@ -13925,8 +13933,7 @@ function updateSSK(tab, rowId) {
                             const restoredImageUrls = await _restorePesananImages(d._pesanan_storage?.objects);
                             const catalogRows = _rewriteCatalogImageUrls(
                                 d.pesanan_produk_meta || [],
-                                restoredImageUrls,
-                                !!d._pesanan_storage
+                                restoredImageUrls
                             );
 
                             showToast('⏳ Menghapus data lama...');
@@ -14043,7 +14050,10 @@ function updateSSK(tab, rowId) {
                             renderRiwayatInput(); renderRiwayatTransaksi();
                             renderStokDashboard();
 
-                            showToast('🎉 Restore berhasil! Semua data telah dipulihkan.');
+                            const missingImageCount = d._pesanan_storage?.missingPaths?.length || 0;
+                            showToast(missingImageCount
+                                ? `⚠️ Restore data selesai, tetapi ${missingImageCount} gambar tidak ada dalam backup.`
+                                : '🎉 Restore berhasil! Semua data telah dipulihkan.');
 
                         } catch(e) {
                             showToast('❌ Restore gagal: ' + e.message);

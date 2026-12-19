@@ -56,6 +56,8 @@ test('backup Pesanan dapat memetakan URL gambar dan membaca data gambar', async 
       blobSize: blob.size,
       safePath: window._isSafePesananImagePath('folder/image.jpg'),
       unsafePath: window._isSafePesananImagePath('../outside.jpg'),
+      missingObjectError: window._isMissingStorageObjectError({ message: 'Object not found' }),
+      permissionError: window._isMissingStorageObjectError({ statusCode: '403', message: 'Forbidden' }),
     };
   });
 
@@ -68,6 +70,8 @@ test('backup Pesanan dapat memetakan URL gambar dan membaca data gambar', async 
     blobSize: 5,
     safePath: true,
     unsafePath: false,
+    missingObjectError: true,
+    permissionError: false,
   });
 });
 
