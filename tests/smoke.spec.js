@@ -45,6 +45,10 @@ test('backup Pesanan dapat memetakan URL gambar dan membaca data gambar', async 
     const rewritten = window._rewriteCatalogImageUrls(rows, urls, true);
     const blob = window._dataUrlToBlob('data:image/png;base64,aGVsbG8=', 'image/png');
     return {
+      referencedPaths: window._collectPesananImagePaths([
+        ...rows,
+        { overlay_url: sourceUrl, external_image: 'https://example.com/image.jpg' },
+      ]),
       path: window._storagePathFromPublicUrl(sourceUrl),
       mainImage: rewritten[0].gambar_url,
       variantImage: rewritten[0].gambar_warna.HITAM,
@@ -56,6 +60,7 @@ test('backup Pesanan dapat memetakan URL gambar dan membaca data gambar', async 
   });
 
   expect(result).toEqual({
+    referencedPaths: ['folder one/image.jpg'],
     path: 'folder one/image.jpg',
     mainImage: 'https://new.supabase.co/storage/v1/object/public/gambar-pesanan/folder%20one/image.jpg',
     variantImage: 'https://new.supabase.co/storage/v1/object/public/gambar-pesanan/folder%20one/image.jpg',

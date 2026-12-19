@@ -13636,43 +13636,59 @@ function updateSSK(tab, rowId) {
             !path.split('/').some(segment => !segment || segment === '.' || segment === '..');
     }
 
-    async function _backupPesananImages() {
+    function _collectPesananImagePaths(rows) {
+        const paths = new Set();
+        const collect = value => {
+            if (typeof value === 'string') {
+                const path = _storagePathFromPublicUrl(value);
+                if (path) paths.add(path);
+            } else if (Array.isArray(value)) {
+                value.forEach(collect);
+            } else if (value && typeof value === 'object') {
+                Object.values(value).forEach(collect);
+            }
+        };
+        (rows || []).forEach(collect);
+        return [...paths];
+    }
+
+    async function _backupPesananImages(rows, onProgress) {
         if (!sbClient) throw new Error('Supabase belum terhubung.');
         const bucket = sbClient.storage.from(PESANAN_IMAGE_BUCKET);
+        const paths = _collectPesananImagePaths(rows);
         const objects = [];
-        const folders = [''];
+        let completed = 0;
 
-        while (folders.length) {
-            const folder = folders.pop();
-            let offset = 0;
-            while (true) {
-                const { data, error } = await bucket.list(folder, {
-                    limit: 100,
-                    offset,
-                    sortBy: { column: 'name', order: 'asc' }
-                });
-                if (error) throw new Error(`Gagal membaca bucket ${PESANAN_IMAGE_BUCKET}: ${error.message}`);
-                const entries = data || [];
-                for (const entry of entries) {
-                    const path = folder ? `${folder}/${entry.name}` : entry.name;
-                    if (entry.id === null) {
-                        folders.push(path);
-                        continue;
-                    }
-                    const { data: blob, error: downloadError } = await bucket.download(path);
-                    if (downloadError) throw new Error(`Gagal mengunduh gambar ${path}: ${downloadError.message}`);
-                    objects.push({
-                        path,
-                        contentType: blob.type || entry.metadata?.mimetype || 'application/octet-stream',
-                        dataUrl: await _blobToDataUrl(blob)
-                    });
-                }
-                offset += entries.length;
-                if (entries.length < 100) break;
-            }
+        for (let i = 0; i < paths.length; i += 4) {
+            const chunk = paths.slice(i, i + 4);
+            const downloaded = await Promise.all(chunk.map(async path => {
+                if (!_isSafePesananImagePath(path)) throw new Error(`Path gambar katalog tidak valid: ${path}`);
+                const { data: blob, error } = await withTimeout(
+                    bucket.download(path),
+                    30000,
+                    `Unduh gambar ${path}`
+                );
+                if (error) throw new Error(`Gagal mengunduh gambar ${path}: ${error.message}`);
+                return {
+                    path,
+                    contentType: blob.type || 'application/octet-stream',
+                    dataUrl: await _blobToDataUrl(blob)
+                };
+            }));
+            objects.push(...downloaded);
+            completed += chunk.length;
+            if (onProgress) onProgress(completed, paths.length);
         }
 
         return objects;
+    }
+
+    function _validateCatalogImageAssets(rows, objects) {
+        const availablePaths = new Set((objects || []).map(object => object.path));
+        const missingPaths = _collectPesananImagePaths(rows).filter(path => !availablePaths.has(path));
+        if (missingPaths.length) {
+            throw new Error(`Backup gambar tidak lengkap. File tidak ditemukan di bucket: ${missingPaths.slice(0, 3).join(', ')}`);
+        }
     }
 
     function _storagePathFromPublicUrl(value) {
@@ -13683,26 +13699,6 @@ function updateSSK(tab, rowId) {
             return decodeURIComponent(String(value).slice(index + marker.length).split(/[?#]/)[0]);
         } catch (error) {
             throw new Error(`URL gambar katalog tidak valid: ${value}`);
-        }
-    }
-
-    function _validateCatalogImageAssets(rows, objects) {
-        const availablePaths = new Set((objects || []).map(object => object.path));
-        const referencedPaths = new Set();
-        const collect = value => {
-            if (typeof value === 'string') {
-                const path = _storagePathFromPublicUrl(value);
-                if (path) referencedPaths.add(path);
-            } else if (Array.isArray(value)) {
-                value.forEach(collect);
-            } else if (value && typeof value === 'object') {
-                Object.values(value).forEach(collect);
-            }
-        };
-        (rows || []).forEach(collect);
-        const missingPaths = [...referencedPaths].filter(path => !availablePaths.has(path));
-        if (missingPaths.length) {
-            throw new Error(`Backup gambar tidak lengkap. File tidak ditemukan di bucket: ${missingPaths.slice(0, 3).join(', ')}`);
         }
     }
 
@@ -13759,23 +13755,26 @@ function updateSSK(tab, rowId) {
 
             const [
                 vData, bData, mData, wData, uData, riData, riItemsData, trxData,
-                trxItemsData, pelData, pengaturanData, pesananData, katalogMetaData, gambarPesanan
+                trxItemsData, pelData, pengaturanData, pesananData, katalogMetaData
             ] = await Promise.all([
-                fetchAllRows('vendor', '*'),
-                fetchAllRows('brand', '*'),
-                fetchAllRows('model', '*'),
-                fetchAllRows('warna', '*'),
-                fetchAllRows('ukuran', '*'),
-                fetchAllRows('riwayat_input', '*'),
-                fetchAllRows('riwayat_input_item', '*'),
-                fetchAllRows('transaksi', '*'),
-                fetchAllRows('transaksi_item', '*'),
-                fetchAllRows('pelunasan', '*'),
-                dataRepository.rows('pengaturan', '*'),
-                fetchAllRows(PESANAN_TABLE, '*'),
-                dataRepository.rows('pesanan_produk_meta', '*', { orderBy: 'model_id' }),
-                _backupPesananImages()
+                withTimeout(fetchAllRows('vendor', '*'), 60000, 'Ambil data vendor'),
+                withTimeout(fetchAllRows('brand', '*'), 60000, 'Ambil data brand'),
+                withTimeout(fetchAllRows('model', '*'), 60000, 'Ambil data model'),
+                withTimeout(fetchAllRows('warna', '*'), 60000, 'Ambil data warna'),
+                withTimeout(fetchAllRows('ukuran', '*'), 60000, 'Ambil data ukuran'),
+                withTimeout(fetchAllRows('riwayat_input', '*'), 60000, 'Ambil riwayat input'),
+                withTimeout(fetchAllRows('riwayat_input_item', '*'), 60000, 'Ambil detail input'),
+                withTimeout(fetchAllRows('transaksi', '*'), 60000, 'Ambil transaksi'),
+                withTimeout(fetchAllRows('transaksi_item', '*'), 60000, 'Ambil detail transaksi'),
+                withTimeout(fetchAllRows('pelunasan', '*'), 60000, 'Ambil pelunasan'),
+                withTimeout(dataRepository.rows('pengaturan', '*'), 60000, 'Ambil pengaturan'),
+                withTimeout(fetchAllRows(PESANAN_TABLE, '*'), 60000, 'Ambil data pesanan'),
+                withTimeout(dataRepository.rows('pesanan_produk_meta', '*', { orderBy: 'model_id' }), 60000, 'Ambil katalog Pesanan')
             ]);
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> MENGAMBIL GAMBAR (0)...';
+            const gambarPesanan = await _backupPesananImages(katalogMetaData, (completed, total) => {
+                btn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> MENGAMBIL GAMBAR (${completed}/${total})...`;
+            });
             _validateCatalogImageAssets(katalogMetaData, gambarPesanan);
 
             const backupData = {
